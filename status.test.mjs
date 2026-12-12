@@ -86,7 +86,7 @@ test("the page's security rule allows exactly its own style and script", () => {
 });
 
 // check-fresh.mjs: the live page's age, after every update.
-import { staleness, updatedAt } from "./check-fresh.mjs";
+import { PUBLISH_AGAIN, automaticCommits, nextStep, staleness, updatedAt } from "./check-fresh.mjs";
 
 test("check-fresh reads the page's own update time and fails when it's over 30 minutes old", () => {
   const now = new Date("2026-11-11T12:00:00Z");
@@ -95,4 +95,47 @@ test("check-fresh reads the page's own update time and fails when it's over 30 m
   assert.equal(staleness(html(10), now), null);
   assert.equal(staleness(html(107), now), "The page hasn't updated for 107 minutes.");
   assert.equal(staleness("<p>nothing</p>", now), "The page doesn't say when it last updated.");
+});
+
+// The automatic empty commit, when GitHub Pages says "published" but serves an old page.
+const noon = new Date("2026-12-12T12:00:00Z");
+const ago = (...minutes) => minutes.map((m) => new Date(noon.getTime() - m * 60000));
+const step = (earlier, published = true) => nextStep({ published, earlier, now: noon });
+
+test("an old page gets an empty commit only when the update said it published", () => {
+  assert.equal(step([]), "publish");
+  assert.equal(step([], false), "not-published", "HetrixTools unreachable or a failed deploy: a commit mends nothing");
+  assert.equal(step(ago(30), false), "not-published");
+});
+
+test("at most one automatic commit an hour", () => {
+  assert.equal(step(ago(5)), "wait", "it hasn't had an update of its own yet");
+  assert.equal(step(ago(30)), "wait");
+  assert.equal(step(ago(59)), "wait");
+  assert.equal(step(ago(60)), "publish");
+  assert.equal(step(ago(61, 200)), "publish");
+});
+
+test("at most four automatic commits in 24 hours, then it gives up so GitHub emails", () => {
+  assert.equal(step(ago(61, 121, 181)), "publish", "the fourth");
+  assert.equal(step(ago(61, 121, 181, 241)), "give-up");
+  assert.equal(step(ago(15, 75, 135, 195)), "give-up", "still old after the fourth: no waiting for an hour first");
+  assert.equal(step(ago(5, 65, 125, 185)), "wait", "the fourth was pushed a moment ago: its update comes first");
+  assert.equal(step(ago(600, 700, 800, 23 * 60 + 59)), "give-up");
+  assert.equal(step(ago(600, 700, 800, 24 * 60)), "publish", "the oldest is a day old, so it no longer counts");
+  assert.equal(step(ago(30, 700, 800, 24 * 60)), "wait");
+});
+
+test("only the automatic commits count, found by their first line", () => {
+  const at = (date) => Math.floor(new Date(date).getTime() / 1000);
+  const log = [
+    `${at("2026-12-12T11:20:00Z")}\t${PUBLISH_AGAIN.subject}`,
+    `${at("2026-12-12T21:02:00Z")}\tPublish again: GitHub Pages stood still on 12 December 2026 although every deploy reported success`,
+    `${at("2026-12-01T22:39:07Z")}\tKeep the timed status page update switched on`,
+    `${at("2026-12-12T08:00:00Z")}\t${PUBLISH_AGAIN.subject}`,
+    "",
+  ].join("\n");
+  assert.deepEqual(automaticCommits(log).map((time) => time.toISOString()), ["2026-12-12T11:20:00.000Z", "2026-12-12T08:00:00.000Z"]);
+  assert.deepEqual(automaticCommits(""), []);
+  assert.equal(nextStep({ published: true, earlier: automaticCommits(log), now: noon }), "wait");
 });

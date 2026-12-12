@@ -11,6 +11,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      pretend_old:
+        description: "Try the automatic empty commit: treat the live page as old (the limits still hold)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,15 +61,26 @@ jobs:
 
   # After every update, also one that didn't publish: is the live page fresh? If
   # it's over 30 minutes old, this fails and GitHub emails admin@ownerloop.eu.
+  # One fault it first tries to mend by itself: every update says "published" but
+  # GitHub Pages keeps serving an old page (26 November and 12 December 2026). It
+  # then pushes an empty commit with this workflow's own token, and the next update
+  # publishes from it. At most one an hour and four in 24 hours (check-fresh.mjs
+  # counts them in the history); after that it fails, so GitHub emails.
   check:
     needs: [build, deploy]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
+      # With the last commits (the limits are counted there) and with the token kept, for the push.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 50
       # GitHub Pages takes a moment to serve a new page.
       - run: sleep 60
-      - run: node check-fresh.mjs
+      - run: node check-fresh.mjs --publish-again
+        env:
+          PUBLISHED: ${{ needs.build.result == 'success' && needs.deploy.result == 'success' && 'yes' || 'no' }}
+          PRETEND_OLD: ${{ inputs.pretend_old }}
